@@ -1,0 +1,19 @@
+name: Document canary
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: simplesvende-document-canary-production
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    runs-on: [self-hosted, linux, simplesvende-worker-production]
+    environment: production
+    timeout-minutes: 15
+    steps:
+      - name: Gerar e verificar DOCX/PDF com modelos nativo e próprio
+        run: sudo /usr/local/sbin/deploy-simplesvende-worker --canary-only

@@ -1,0 +1,27 @@
+name: Deploy production (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "SHA de 40 caracteres em origin/main a implantar"
+        required: true
+
+concurrency:
+  group: simplesvende-worker-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-worker-production:
+    runs-on: [self-hosted, linux, simplesvende-worker-production]
+    environment: production
+    # Limite duro: nenhuma execução deste job pode ficar presa por mais de
+    # 20min. O incidente que motivou este repositório (2026-08-01) ficou
+    # 76min preso sem nenhum timeout, bloqueando toda a fila de deploys via
+    # `concurrency.group` acima.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Implantar SHA validado com health, canário e rollback
+        run: sudo /usr/local/sbin/deploy-simplesvende-worker "${{ inputs.sha }}"

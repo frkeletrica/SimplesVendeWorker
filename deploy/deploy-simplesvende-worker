@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPO=/opt/simplesvende-worker
+ENV_FILE="$REPO/.env"
+CONTAINER=simplesvende-document-worker
+SHA="${1:-}"
+# Rede/DB já têm timeout próprio (DB_CONNECTION_TIMEOUT_MS/DB_QUERY_TIMEOUT_MS
+# em src/config.ts); isto é só a segunda camada de defesa para nunca mais
+# repetir o incidente de 2026-08-01 (job preso 76min sem limite algum).
+STEP_TIMEOUT=180
+
+if [[ "${SHA}" == "--canary-only" ]]; then
+  exec timeout "$STEP_TIMEOUT" docker run --rm --env-file "$ENV_FILE" "$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")" node scripts/document-canary.mjs
+fi
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'SHA inválido'; exit 2; }
+[[ -d "$REPO/.git" ]] || { echo "Clone ausente em $REPO"; exit 2; }
+[[ -f "$ENV_FILE" ]] || { echo "Arquivo de secrets ausente: $ENV_FILE"; exit 2; }
+[[ "$(stat -c '%a' "$ENV_FILE")" == 600 ]] || { echo '.env deve ter permissão 600'; exit 2; }
+
+cd "$REPO"
+git fetch --prune origin main
+git cat-file -e "$SHA^{commit}"
+git merge-base --is-ancestor "$SHA" origin/main
+[[ "$(git rev-parse origin/main)" == "$SHA" ]] || { echo 'SHA não é o topo de origin/main'; exit 2; }
+git checkout --detach "$SHA"
+[[ -z "$(git status --porcelain --untracked-files=all)" ]] || { echo 'Clone contém alterações ou arquivos não rastreados; deploy recusado'; exit 2; }
+
+IMAGE="simplesvende-document-worker:$SHA"
+PREVIOUS_IMAGE="$(docker inspect --format '{{.Config.Image}}' "$CONTAINER" 2>/dev/null || true)"
+docker build -f Dockerfile -t "$IMAGE" .
+timeout "$STEP_TIMEOUT" docker run --rm --env-file "$ENV_FILE" "$IMAGE" node dist/preflight.js
+timeout "$STEP_TIMEOUT" docker run --rm --env-file "$ENV_FILE" "$IMAGE" node dist/reconcile.js
+timeout "$STEP_TIMEOUT" docker run --rm --env-file "$ENV_FILE" "$IMAGE" node dist/reconcile.js --apply
+
+rollback() {
+  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  if [[ -n "$PREVIOUS_IMAGE" ]]; then docker run -d --name "$CONTAINER" --restart unless-stopped --env-file "$ENV_FILE" -p 127.0.0.1:8081:8081 "$PREVIOUS_IMAGE"; fi
+}
+trap rollback ERR
+docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+docker run -d --name "$CONTAINER" --restart unless-stopped --env-file "$ENV_FILE" -p 127.0.0.1:8081:8081 "$IMAGE"
+for _ in $(seq 1 60); do curl --fail --silent http://127.0.0.1:8081/ready >/dev/null && break; sleep 2; done
+curl --fail --silent http://127.0.0.1:8081/ready >/dev/null
+timeout "$STEP_TIMEOUT" docker run --rm --env-file "$ENV_FILE" "$IMAGE" node scripts/document-canary.mjs
+trap - ERR
+echo "Deploy concluído: $SHA"
