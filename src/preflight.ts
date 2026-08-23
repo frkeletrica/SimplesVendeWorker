@@ -2,14 +2,23 @@ import { loadConfig } from './config.js';
 import { WorkerDatabase } from './database.js';
 import { DocumentProcessor } from './processor.js';
 
-const config = loadConfig();
-const database = new WorkerDatabase(config);
-
-try {
+export async function runPreflight(database: WorkerDatabase, processor: DocumentProcessor) {
   await database.healthy();
-  const processor = new DocumentProcessor(config, database);
   await processor.healthy();
-  console.log(JSON.stringify({ status: 'ready', workerId: config.WORKER_ID }));
-} finally {
-  await database.close();
+}
+
+async function main() {
+  const config = loadConfig();
+  const database = new WorkerDatabase(config);
+  try {
+    const processor = new DocumentProcessor(config, database);
+    await runPreflight(database, processor);
+    console.log(JSON.stringify({ status: 'ready', workerId: config.WORKER_ID }));
+  } finally {
+    await database.close();
+  }
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  await main();
 }
